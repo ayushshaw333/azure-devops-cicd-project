@@ -1,0 +1,71 @@
+name: Deploy Website to Azure
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: azure-lab
+
+    steps:
+      - name: Configure SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.AZURE_SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.AZURE_SSH_KNOWN_HOSTS }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+
+      - name: Deploy Docker container
+        env:
+          VM_HOST: ${{ secrets.AZURE_VM_HOST }}
+          VM_USER: ${{ secrets.AZURE_VM_USER }}
+        run: |
+          ssh -o BatchMode=yes \
+              -o StrictHostKeyChecking=yes \
+              -i ~/.ssh/id_ed25519 \
+              "$VM_USER@$VM_HOST" 'bash -se' <<'EOF'
+          set -e
+
+          IMAGE="ghcr.io/ayushshaw333/azure-devops-cicd-project:latest"
+
+          echo "Downloading latest Docker image..."
+          sudo -n docker pull "$IMAGE"
+
+          echo "Replacing existing container..."
+          sudo -n docker rm -f ayush-cicd-container || true
+
+          sudo -n docker run -d \
+            --name ayush-cicd-container \
+            --restart unless-stopped \
+            -p 127.0.0.1:8081:80 \
+            "$IMAGE"
+
+          echo "Verifying deployment..."
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            if curl --fail --silent http://127.0.0.1:8081/ > /dev/null; then
+              echo "Deployment successful!"
+              exit 0
+            fi
+            sleep 2
+          done
+
+          echo "Deployment verification failed."
+          exit 1
+          EOF
+
+      - name: Cleanup SSH credentials
+        if: always()
+        run: |
+          rm -f ~/.ssh/id_ed25519
+          rm -f ~/.ssh/known_hosts
